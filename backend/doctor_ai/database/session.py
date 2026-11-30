@@ -72,6 +72,44 @@ _MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "CREATE INDEX IF NOT EXISTS idx_tasks_status_created ON tasks(status, created_at)",
         ),
     ),
+    (
+        2,
+        (
+            """CREATE TABLE IF NOT EXISTS providers (
+                provider_id TEXT PRIMARY KEY,
+                provider_type TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                category TEXT NOT NULL CHECK (category IN ('local', 'online', 'image', 'speech', 'embedding')),
+                endpoint TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                connection_status TEXT NOT NULL DEFAULT 'not_configured',
+                last_error TEXT,
+                last_tested_at TEXT,
+                updated_at TEXT NOT NULL
+            )""",
+            """CREATE TABLE IF NOT EXISTS managed_models (
+                model_key TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL REFERENCES providers(provider_id) ON DELETE CASCADE,
+                model_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                capabilities TEXT NOT NULL DEFAULT '[]',
+                available INTEGER NOT NULL DEFAULT 0 CHECK (available IN (0, 1)),
+                is_active INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
+                options_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL,
+                UNIQUE (provider_id, model_id)
+            )""",
+            """CREATE TABLE IF NOT EXISTS route_profiles (
+                capability TEXT PRIMARY KEY,
+                preferred_model_key TEXT REFERENCES managed_models(model_key) ON DELETE SET NULL,
+                fallback_model_key TEXT REFERENCES managed_models(model_key) ON DELETE SET NULL,
+                automatic INTEGER NOT NULL DEFAULT 1 CHECK (automatic IN (0, 1)),
+                updated_at TEXT NOT NULL
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_providers_status ON providers(enabled, connection_status)",
+            "CREATE INDEX IF NOT EXISTS idx_models_provider_available ON managed_models(provider_id, available)",
+        ),
+    ),
 )
 
 

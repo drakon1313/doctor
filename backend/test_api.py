@@ -52,6 +52,7 @@ class LocalApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_forwards_bounded_conversation(self) -> None:
         response = await self.client.post("/api/chat", json={
             "model": "qwen3:4b",
+            "provider_id": "ollama",
             "message": "Hi",
             "history": [{"role": "user", "content": "Hello"}],
         })
@@ -62,6 +63,7 @@ class LocalApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_endpoint_sends_tokens_and_completion(self) -> None:
         response = await self.client.post("/api/chat/stream", json={
             "model": "qwen3:4b",
+            "provider_id": "ollama",
             "message": "Hi",
             "system_prompt": "Reply simply",
         })

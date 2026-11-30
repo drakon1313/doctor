@@ -20,6 +20,7 @@ export type ChatMessage = {
 
 export type StreamChatRequest = {
   model: string
+  provider_id?: string
   message: string
   history: ChatMessage[]
   system_prompt?: string

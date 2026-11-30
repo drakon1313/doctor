@@ -32,6 +32,33 @@ class MemoryRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderConnectionRecord:
+    provider_id: str
+    provider_type: str
+    display_name: str
+    category: str
+    endpoint: str
+    enabled: bool
+    connection_status: str
+    last_error: str | None
+    last_tested_at: str | None
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedModelRecord:
+    model_key: str
+    provider_id: str
+    model_id: str
+    display_name: str
+    capabilities: tuple[str, ...]
+    available: bool
+    is_active: bool
+    options: dict[str, object]
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class TaskRecord:
     task_id: str
     title: str

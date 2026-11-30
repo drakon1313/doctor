@@ -1,1 +1,3 @@
-"""Model-provider adapters used by the local backend."""
+from doctor_ai.providers.registry import ProviderDefinition, ProviderRegistry
+
+__all__ = ["ProviderDefinition", "ProviderRegistry"]

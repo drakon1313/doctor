@@ -96,6 +96,7 @@ export function DoctorWorkspace() {
     try {
       await streamDoctorChat({
         model,
+        provider_id: 'ollama',
         message: text,
         history,
         system_prompt: locale === 'fa'
