@@ -13,6 +13,7 @@ import type { BackendHealth, ChatMessage, ModelInfo } from '@/lib/doctor-api'
 import { copy } from '@/lib/doctor-copy'
 import type { Locale } from '@/lib/doctor-copy'
 import { ChatComposer } from '@/components/chat-composer'
+import { CodingConsole } from '@/components/coding-console'
 
 type ChatItem = { role: 'user' | 'assistant'; text: string }
 type Section = 'chat' | 'tasks' | 'memory' | 'coding' | 'research' | 'files' | 'settings' | 'connection'
@@ -155,15 +156,15 @@ export function DoctorWorkspace() {
           {agents.map(({ icon: Icon, key, color }) => (
             <button
               key={key}
-              className={`agent-item ${key === 'assistant' ? '' : 'not-ready'}`}
-              disabled={key !== 'assistant'}
-              onClick={() => key === 'assistant' && selectSection('chat')}
-              title={key === 'assistant' ? t.chatReady : t.comingSoon}
+              className={`agent-item ${key !== 'assistant' && key !== 'coding' ? 'not-ready' : ''}`}
+              disabled={key !== 'assistant' && key !== 'coding'}
+              onClick={() => key === 'assistant' ? selectSection('chat') : key === 'coding' && selectSection('coding')}
+              title={key === 'assistant' ? t.chatReady : key === 'coding' ? t.consoleTitle : t.comingSoon}
             >
               <span className={`agent-icon ${color}`}><Icon size={15} /></span>
               <span className="agent-label">{t[key]}</span>
               <span className={`agent-status ${key === 'assistant' && ollamaConnected ? 'ready' : ''}`}>
-                {key === 'assistant' ? serviceStatus : t.comingSoon}
+                {key === 'assistant' ? serviceStatus : key === 'coding' ? t.consoleReady : t.comingSoon}
               </span>
             </button>
           ))}
@@ -199,7 +200,9 @@ export function DoctorWorkspace() {
           </div>
         </header>
 
-        {section !== 'chat' ? (
+        {section === 'coding' ? (
+          <CodingConsole locale={locale} labels={t} model={model} models={models} connected={ollamaConnected} />
+        ) : section !== 'chat' ? (
           <SectionNotice title={section === 'memory' ? t.historyTitle : t.sectionTitle} description={t.sectionBody} returnLabel={t.returnToChat} onReturn={() => selectSection('chat')} />
         ) : <>
           <div className={`conversation ${isEmpty ? 'empty' : ''}`}>
@@ -251,7 +254,7 @@ export function DoctorWorkspace() {
         <div className="agent-list">
           <div className="agent-row"><span className="agent-icon mint"><Bot size={15} /></span><span className="agent-row-name">{t.chatReady}</span><span className={`agent-status ${ollamaConnected ? 'ready' : ''}`}>{serviceStatus}</span></div>
           {agents.slice(1).map(({ icon: Icon, key, color }) => (
-            <div className="agent-row" key={key}><span className={`agent-icon ${color}`}><Icon size={15} /></span><span className="agent-row-name">{t[key]}</span><span className="agent-status">{t.comingSoon}</span></div>
+            <div className="agent-row" key={key}><span className={`agent-icon ${color}`}><Icon size={15} /></span><span className="agent-row-name">{t[key]}</span><span className="agent-status">{key === 'coding' ? t.consoleReady : t.comingSoon}</span></div>
           ))}
         </div>
         <div className="panel-section-title task-title"><span>{t.installedModels}</span><span className="section-mini-count">{models.length}</span></div>
