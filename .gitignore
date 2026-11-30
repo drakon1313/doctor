@@ -17,6 +17,7 @@ __pycache__/
 .pytest_cache/
 /desktop/dist/
 /desktop/build/
+/desktop/web/
 /desktop/*.spec
 
 # debug

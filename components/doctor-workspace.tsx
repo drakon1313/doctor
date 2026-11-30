@@ -14,10 +14,18 @@ import { copy } from '@/lib/doctor-copy'
 import type { Locale } from '@/lib/doctor-copy'
 import { ChatComposer } from '@/components/chat-composer'
 import { CodingConsole } from '@/components/coding-console'
+import { TaskCenter } from '@/components/task-center'
+import { ModelCenter } from '@/components/model-center'
 
 type ChatItem = { role: 'user' | 'assistant'; text: string }
 type Section = 'chat' | 'tasks' | 'memory' | 'coding' | 'research' | 'files' | 'settings' | 'connection'
 type ModelList = { models: ModelInfo[] }
+type ManagedModel = { model_key: string; model_id: string; provider_id: string; available: boolean; is_active: boolean }
+type ModelCenterState = {
+  models: ManagedModel[]
+  active_model: ManagedModel | null
+  providers: { provider_id: string; enabled: boolean; connection_status: string }[]
+}
 
 const agents = [
   { icon: Bot, key: 'assistant', color: 'mint' },
@@ -51,16 +59,34 @@ export function DoctorWorkspace() {
     { errorRetryCount: 0, revalidateOnFocus: true },
   )
   const models = modelData?.models ?? []
-  const model = models.find((item) => item.name === selectedModel)?.name ?? models[0]?.name ?? ''
   const backendConnected = health?.ok === true
+  const { data: modelCenterData, mutate: refreshModelCenter } = useSWR<ModelCenterState>(
+    backendConnected ? `${DOCTOR_API_URL}/model-center` : null,
+    () => fetchDoctorApi<ModelCenterState>('/model-center'),
+    { revalidateOnFocus: true, refreshInterval: 15_000 },
+  )
+  const selectedManagedModel = selectedModel
+    ? modelCenterData?.models.find((item) => item.model_id === selectedModel)
+    : modelCenterData?.active_model
+  const model = selectedModel || modelCenterData?.active_model?.model_id || models[0]?.name || ''
+  const modelProviderId = selectedModel && models.some((item) => item.name === selectedModel)
+    ? 'ollama'
+    : selectedManagedModel?.provider_id ?? 'ollama'
+  const selectedProvider = modelCenterData?.providers.find((provider) => provider.provider_id === modelProviderId)
+  const modelReady = modelProviderId === 'ollama'
+    ? Boolean(ollamaConnected && model)
+    : Boolean(selectedManagedModel?.available && selectedProvider?.enabled && selectedProvider.connection_status === 'connected')
   const isEmpty = messages.length === 0
   const serviceStatus = healthLoading
     ? t.backendChecking
     : !backendConnected
       ? t.backendOffline
-      : ollamaConnected
-        ? t.ollamaConnected
-        : t.ollamaOffline
+        : modelReady
+          ? t.connected
+          : ollamaConnected
+            ? t.ollamaConnected
+            : t.ollamaOffline
+
 
   const newChat = () => {
     abortRef.current?.abort()
@@ -74,12 +100,13 @@ export function DoctorWorkspace() {
 
   const selectSection = (next: Section) => {
     if (next !== 'chat' && isStreaming) abortRef.current?.abort()
+    if (next === 'settings') setSelectedModel('')
     setSection(next)
   }
 
   const sendMessage = async () => {
     const text = message.trim()
-    if (!text || !ollamaConnected || !model || isStreaming) return
+    if (!text || !modelReady || !model || isStreaming) return
 
     const history: ChatMessage[] = messages
       .filter((item) => item.text.trim().length > 0)
@@ -97,7 +124,7 @@ export function DoctorWorkspace() {
     try {
       await streamDoctorChat({
         model,
-        provider_id: 'ollama',
+        provider_id: modelProviderId,
         message: text,
         history,
         system_prompt: locale === 'fa'
@@ -133,6 +160,7 @@ export function DoctorWorkspace() {
   const cancelGeneration = () => abortRef.current?.abort()
   const retryConnection = () => {
     void refreshHealth()
+    void refreshModelCenter()
     if (ollamaConnected) void refreshModels()
   }
 
@@ -148,7 +176,7 @@ export function DoctorWorkspace() {
         <div className="side-section">
           <div className="section-label">{t.workspace}<MoreHorizontal size={16} /></div>
           <button className={`nav-item ${section === 'chat' ? 'selected' : ''}`} onClick={() => selectSection('chat')}><Sparkles size={16} /> {t.assistant}</button>
-          <button className={`nav-item ${section === 'tasks' ? 'selected' : ''}`} onClick={() => selectSection('tasks')}><Activity size={16} /> {t.tasks}<span className="nav-count">{t.comingSoon}</span></button>
+          <button className={`nav-item ${section === 'tasks' ? 'selected' : ''}`} onClick={() => selectSection('tasks')}><Activity size={16} /> {t.tasks}</button>
           <button className={`nav-item ${section === 'memory' ? 'selected' : ''}`} onClick={() => selectSection('memory')}><History size={16} /> {t.memory}<span className="nav-count">{t.comingSoon}</span></button>
         </div>
         <div className="side-section agents-section">
@@ -202,6 +230,10 @@ export function DoctorWorkspace() {
 
         {section === 'coding' ? (
           <CodingConsole locale={locale} labels={t} model={model} models={models} connected={ollamaConnected} />
+        ) : section === 'tasks' ? (
+          <TaskCenter locale={locale} copy={t} model={model} providerId={modelProviderId} canRunTasks={modelReady} onReturn={() => selectSection('chat')} />
+        ) : section === 'settings' ? (
+          <ModelCenter labels={t} onReturn={() => selectSection('chat')} />
         ) : section !== 'chat' ? (
           <SectionNotice title={section === 'memory' ? t.historyTitle : t.sectionTitle} description={t.sectionBody} returnLabel={t.returnToChat} onReturn={() => selectSection('chat')} />
         ) : <>
@@ -233,7 +265,7 @@ export function DoctorWorkspace() {
               modelOpen={modelOpen}
               onModelOpenChange={setModelOpen}
               onModelChange={setSelectedModel}
-              canSend={ollamaConnected && Boolean(model)}
+              canSend={modelReady}
               isStreaming={isStreaming}
             />
             <div className="composer-foot"><span><LockKeyhole size={12} /> {t.privacy}</span><span>{t.keyboardHint}</span></div>

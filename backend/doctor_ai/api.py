@@ -16,7 +16,10 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from doctor_ai.agents import AgentExecutionRequest, AgentRegistry, BaseAgent
+from doctor_ai.agents.base import PreparedAgentRun
 from doctor_ai.database import SQLiteDatabase
+from doctor_ai.events import TaskEventHub
 from doctor_ai.memory import LocalMemoryStore, MemoryCategory
 from doctor_ai.model_router import ModelRouter, ModelRoutingError
 from doctor_ai.providers.base import LLMProvider
@@ -24,6 +27,7 @@ from doctor_ai.providers.credentials import CredentialStore, CredentialStoreUnav
 from doctor_ai.providers.manager import MODEL_CAPABILITIES, ProviderManager
 from doctor_ai.providers.ollama import OllamaProvider, OllamaUnavailable
 from doctor_ai.providers.remote_base import ProviderUnavailable
+from doctor_ai.tasks import TaskContext, TaskManager
 
 MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 
@@ -40,6 +44,7 @@ class GenerationOptions(BaseModel):
 
 
 class ChatInput(BaseModel):
+    agent_id: str = Field(default="general-assistant", min_length=1, max_length=63)
     model: str | None = Field(default=None, min_length=1, max_length=128)
     provider_id: str | None = Field(default=None, min_length=1, max_length=63)
     capability: str = "chat"
@@ -53,6 +58,7 @@ class ChatInput(BaseModel):
 class ChatOutput(BaseModel):
     model: str
     provider_id: str = "ollama"
+    agent_id: str = "general-assistant"
     response: str
 
 
@@ -104,6 +110,18 @@ class RouteProfileInput(BaseModel):
     automatic: bool = True
 
 
+class AgentConfigInput(BaseModel):
+    enabled: bool | None = None
+    model_id: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+    provider_id: str | None = Field(default=None, max_length=63, pattern=r"^[a-z0-9](?:[a-z0-9-]{0,62})$")
+    automatic_routing: bool | None = None
+    system_prompt: str | None = Field(default=None, max_length=8_000)
+
+
+class TaskCreateInput(ChatInput):
+    title: str = Field(default="Agent task", min_length=1, max_length=200)
+
+
 def build_messages(body: ChatInput) -> list[dict[str, str]]:
     messages: list[dict[str, str]] = []
     if body.system_prompt.strip():
@@ -127,6 +145,28 @@ def create_app(
     app.state.memory = LocalMemoryStore(app.state.database)
     app.state.provider_manager = ProviderManager(app.state.database, credentials=credential_store)
     app.state.model_router = ModelRouter(app.state.provider_manager, app.state.provider)
+    app.state.agent_registry = AgentRegistry(app.state.model_router, database=app.state.database)
+    app.state.task_events = TaskEventHub()
+    app.state.task_manager = TaskManager(app.state.database, app.state.task_events)
+
+    async def execute_agent_task(payload: dict[str, object], context: TaskContext) -> str:
+        body = TaskCreateInput.model_validate(payload)
+        agent = app.state.agent_registry.get(body.agent_id)
+        if agent is None:
+            raise ValueError("Requested agent is not registered.")
+        request_data = AgentExecutionRequest(
+            messages=build_messages(body),
+            model_id=body.model,
+            provider_id=body.provider_id,
+            capability=body.capability,
+            automatic_routing=body.automatic_routing,
+            options=body.options.model_dump(exclude_unset=True, exclude_none=True) if body.options else None,
+        )
+        prepared = await agent.prepare(request_data)
+        result = await agent.execute(prepared, context)
+        return result.response
+
+    app.state.task_manager.register_executor("agent_execution", execute_agent_task)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -179,6 +219,24 @@ def create_app(
 
     request_manager = app.state.provider_manager
     request_registry = request_manager.registry
+    agent_registry = app.state.agent_registry
+
+    @app.get("/api/agents")
+    async def list_agents() -> dict[str, object]:
+        return {"agents": agent_registry.list_agents()}
+
+    @app.put("/api/agents/{agent_id}")
+    async def update_agent(agent_id: str, body: AgentConfigInput) -> dict[str, object]:
+        try:
+            agent = agent_registry.update(
+                agent_id,
+                body.model_dump(exclude_unset=True),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+        return {"agent": agent.public_info()}
 
     @app.get("/api/providers/types")
     async def provider_types() -> dict[str, object]:
@@ -302,82 +360,141 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"route": profile}
 
-    @app.post("/api/chat", response_model=ChatOutput)
-    async def chat(body: ChatInput, request: Request) -> ChatOutput:
+    async def prepare_agent_request(body: ChatInput) -> tuple[BaseAgent, PreparedAgentRun]:
         if body.model is not None and not MODEL_NAME.fullmatch(body.model):
             raise HTTPException(status_code=422, detail="Invalid model name.")
         if body.capability not in MODEL_CAPABILITIES:
             raise HTTPException(status_code=422, detail="Unsupported model capability.")
+        agent = agent_registry.get(body.agent_id)
+        if agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
         try:
-            target = await request.app.state.model_router.resolve(
-                body.model,
+            prepared = await agent.prepare(AgentExecutionRequest(
+                messages=build_messages(body),
+                model_id=body.model,
                 provider_id=body.provider_id,
                 capability=body.capability,
-                automatic=body.automatic_routing,
-            )
+                automatic_routing=body.automatic_routing,
+                options=body.options.model_dump(exclude_unset=True, exclude_none=True) if body.options else None,
+            ))
         except ModelRoutingError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        options = {
-            **target.options,
-            **(body.options.model_dump(exclude_unset=True, exclude_none=True) if body.options else {}),
-        }
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return agent, prepared
+
+    @app.post("/api/chat", response_model=ChatOutput)
+    async def chat(body: ChatInput, request: Request) -> ChatOutput:
+        agent, prepared = await prepare_agent_request(body)
+        target = prepared.target
         try:
-            response = await target.adapter.chat(
-                target.model_id,
-                build_messages(body),
-                options=options,
-            )
+            result = await agent.execute(prepared)
         except (OllamaUnavailable, ProviderUnavailable) as exc:
             if target.decision.provider_id != "ollama":
                 request.app.state.provider_manager.set_status(target.decision.provider_id, "error", str(exc))
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return ChatOutput(
-            model=target.model_id,
-            provider_id=target.decision.provider_id,
-            response=response,
+            model=result.model_id,
+            provider_id=result.provider_id,
+            agent_id=result.agent_id,
+            response=result.response,
         )
 
     @app.post("/api/chat/stream")
     async def stream_chat(body: ChatInput, request: Request) -> StreamingResponse:
-        if body.model is not None and not MODEL_NAME.fullmatch(body.model):
-            raise HTTPException(status_code=422, detail="Invalid model name.")
-        if body.capability not in MODEL_CAPABILITIES:
-            raise HTTPException(status_code=422, detail="Unsupported model capability.")
-        try:
-            target = await request.app.state.model_router.resolve(
-                body.model,
-                provider_id=body.provider_id,
-                capability=body.capability,
-                automatic=body.automatic_routing,
-            )
-        except ModelRoutingError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        messages = build_messages(body)
-        options = {
-            **target.options,
-            **(body.options.model_dump(exclude_unset=True, exclude_none=True) if body.options else {}),
-        }
+        agent, prepared = await prepare_agent_request(body)
+        target = prepared.target
 
         async def events() -> AsyncIterator[str]:
             try:
-                route_event = json.dumps({
-                    "type": "route",
-                    "provider_id": target.decision.provider_id,
-                    "model": target.model_id,
-                    "capability": target.decision.capability,
-                    "automatic": target.decision.automatic,
-                    "fallback_used": target.decision.fallback_used,
-                }, ensure_ascii=False)
-                yield f"data: {route_event}\n\n"
-                async for token in target.adapter.stream_chat(target.model_id, messages, options=options):
-                    event = json.dumps({"type": "token", "text": token}, ensure_ascii=False)
+                async for agent_event in agent.stream(prepared):
+                    event = json.dumps(
+                        {"type": agent_event.event_type, **agent_event.data},
+                        ensure_ascii=False,
+                    )
                     yield f"data: {event}\n\n"
-                yield 'data: {"type":"done"}\n\n'
             except (OllamaUnavailable, ProviderUnavailable) as exc:
                 if target.decision.provider_id != "ollama":
                     request.app.state.provider_manager.set_status(target.decision.provider_id, "error", str(exc))
                 event = json.dumps({"type": "error", "message": str(exc)}, ensure_ascii=False)
                 yield f"data: {event}\n\n"
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/tasks")
+    async def list_tasks(
+        request: Request,
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, object]:
+        tasks = request.app.state.task_manager.list_tasks(limit)
+        return {"tasks": [asdict(task) for task in tasks]}
+
+    @app.post("/api/tasks", status_code=202)
+    async def create_task(body: TaskCreateInput, request: Request) -> dict[str, object]:
+        agent = agent_registry.get(body.agent_id)
+        if agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+        if not agent.enabled:
+            raise HTTPException(status_code=409, detail="This agent is disabled.")
+        if agent.availability != "ready":
+            raise HTTPException(
+                status_code=409,
+                detail=agent.configuration_message or "This agent is not configured.",
+            )
+        try:
+            task = request.app.state.task_manager.create_task(
+                "agent_execution",
+                body.title,
+                body.model_dump(exclude={"title"}),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"task": asdict(task)}
+
+    @app.get("/api/tasks/{task_id}")
+    async def get_task(task_id: str, request: Request) -> dict[str, object]:
+        result = request.app.state.task_manager.get_task_with_logs(task_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Task not found.")
+        task, logs = result
+        return {"task": asdict(task), "logs": [asdict(log) for log in logs]}
+
+    @app.post("/api/tasks/{task_id}/cancel")
+    async def cancel_task(task_id: str, request: Request) -> dict[str, object]:
+        if not request.app.state.task_manager.cancel_task(task_id):
+            task = request.app.state.task_manager.get_task(task_id)
+            if task is None:
+                raise HTTPException(status_code=404, detail="Task not found.")
+            raise HTTPException(status_code=409, detail="Task is no longer cancellable.")
+        task = request.app.state.task_manager.get_task(task_id)
+        return {"task": asdict(task)}
+
+    @app.get("/api/tasks/{task_id}/events")
+    async def task_events(task_id: str, request: Request) -> StreamingResponse:
+        task = request.app.state.task_manager.get_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Task not found.")
+        request.app.state.task_manager.ensure_terminal_event(task)
+        raw_event_id = request.headers.get("last-event-id", request.query_params.get("after", "0"))
+        try:
+            after_event_id = max(0, int(raw_event_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid event cursor.") from exc
+        if task.status in {"completed", "failed", "cancelled"}:
+            after_event_id = 0
+
+        async def events() -> AsyncIterator[str]:
+            async for event in request.app.state.task_events.stream(task_id, after_event_id):
+                if await request.is_disconnected():
+                    break
+                data = json.dumps(event["data"], ensure_ascii=False)
+                yield f"id: {event['id']}\nevent: {event['type']}\ndata: {data}\n\n"
 
         return StreamingResponse(
             events(),

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import html
 import json
+import os
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -10,7 +13,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from PySide6.QtCore import QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QThread, QTimer, Qt, Signal, QUrl
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -26,6 +29,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from PySide6.QtWebEngineWidgets import QWebEngineView
 
 
 API_HOST = "127.0.0.1"
@@ -39,7 +43,10 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-BACKEND_PATH = project_root() / "backend"
+PROJECT_ROOT = project_root()
+BACKEND_PATH = PROJECT_ROOT / "backend"
+WEB_ROOT = PROJECT_ROOT / "web"
+WEB_URL = "http://127.0.0.1:3000"
 sys.path.insert(0, str(BACKEND_PATH))
 
 
@@ -84,14 +91,45 @@ class DoctorWindow(QMainWindow):
         self.workers: list[ApiWorker] = []
         self.history: list[dict[str, str]] = []
         self.api_available = True
+        self.use_web_frontend = (WEB_ROOT / "server.js").is_file()
+        self.frontend_process: subprocess.Popen[bytes] | None = None
+        self.frontend_wait_attempts = 0
         self.messages = QTextBrowser()
         self.model_picker = QComboBox()
         self.status = QLabel("در حال اتصال به سرویس محلی…")
         self._build_ui()
         self._start_api()
-        QTimer.singleShot(650, self.refresh_status)
+        if not self.use_web_frontend:
+            QTimer.singleShot(650, self.refresh_status)
+
+    def _build_web_ui(self) -> None:
+        root = QWidget()
+        root.setObjectName("root")
+        root.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+        header = QHBoxLayout()
+        brand = QLabel("DOCTOR AI")
+        brand.setObjectName("brand")
+        header.addWidget(brand)
+        header.addStretch(1)
+        self.connection_badge = QLabel("●  در حال راه‌اندازی رابط…")
+        self.connection_badge.setObjectName("badge")
+        header.addWidget(self.connection_badge)
+        layout.addLayout(header)
+        self.web_view = QWebEngineView()
+        self.web_view.setUrl(QUrl("about:blank"))
+        self.web_view.loadFinished.connect(self._on_frontend_loaded)
+        layout.addWidget(self.web_view, 1)
+        self.status.setObjectName("muted")
+        layout.addWidget(self.status)
+        self.setCentralWidget(root)
 
     def _build_ui(self) -> None:
+        if self.use_web_frontend:
+            self._build_web_ui()
+            return
         root = QWidget()
         root.setObjectName("root")
         root.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
@@ -209,11 +247,65 @@ class DoctorWindow(QMainWindow):
         self.server = uvicorn.Server(config)
         self.server_thread = threading.Thread(target=self.server.run, name="doctor-ai-api", daemon=True)
         self.server_thread.start()
+        if self.use_web_frontend:
+            self._start_frontend()
+
+    def _start_frontend(self) -> None:
+        node_path = Path(sys._MEIPASS) / "node" / "node.exe" if getattr(sys, "frozen", False) else Path(shutil.which("node") or "")
+        server_entry = WEB_ROOT / "server.js"
+        if not node_path.is_file() or not server_entry.is_file():
+            self.status.setText("اجزای رابط وب دسکتاپ کامل نیستند؛ بستهٔ ویندوز را دوباره بسازید.")
+            return
+        if self._port_in_use(3000):
+            self.status.setText("برای امنیت، به سرویس ناشناس روی پورت 3000 وصل نمی‌شوم.")
+            return
+        environment = os.environ.copy()
+        environment.update({"PORT": "3000", "HOSTNAME": API_HOST, "DOCTOR_AI_LOCAL_API_URL": API_URL})
+        try:
+            self.frontend_process = subprocess.Popen(
+                [str(node_path), str(server_entry)],
+                cwd=str(WEB_ROOT),
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as error:
+            self.status.setText(f"رابط وب اجرا نشد: {error}")
+            return
+        self.frontend_wait_attempts = 0
+        QTimer.singleShot(250, self._wait_for_frontend)
+
+    def _wait_for_frontend(self) -> None:
+        if self.frontend_process is None or self.frontend_process.poll() is not None:
+            self.status.setText("راه‌اندازی رابط وب ناموفق بود؛ بستهٔ دسکتاپ را بررسی کنید.")
+            return
+        if self._port_in_use(3000):
+            self.web_view.setUrl(QUrl(WEB_URL))
+            self.status.setText("رابط DOCTOR AI از سرویس محلی اجرا می‌شود.")
+            return
+        self.frontend_wait_attempts += 1
+        if self.frontend_wait_attempts >= 80:
+            self.status.setText("رابط وب در زمان مجاز آماده نشد.")
+            return
+        QTimer.singleShot(250, self._wait_for_frontend)
+
+    def _on_frontend_loaded(self, succeeded: bool) -> None:
+        if succeeded:
+            self.connection_badge.setText("●  رابط محلی آماده است")
+            self.connection_badge.setProperty("connected", True)
+        else:
+            self.connection_badge.setText("●  رابط محلی در دسترس نیست")
+            self.connection_badge.setProperty("connected", False)
+        self.connection_badge.style().unpolish(self.connection_badge)
+        self.connection_badge.style().polish(self.connection_badge)
 
     @staticmethod
-    def _port_in_use() -> bool:
+    def _port_in_use(port: int = API_PORT) -> bool:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            return sock.connect_ex((API_HOST, API_PORT)) == 0
+            return sock.connect_ex((API_HOST, port)) == 0
+
 
     def _request(self, action: str, payload: dict[str, Any] | None = None) -> None:
         if not self.api_available:
@@ -322,6 +414,13 @@ class DoctorWindow(QMainWindow):
         server = getattr(self, "server", None)
         if server:
             server.should_exit = True
+        if self.frontend_process and self.frontend_process.poll() is None:
+            self.frontend_process.terminate()
+            try:
+                self.frontend_process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.frontend_process.kill()
+                self.frontend_process.wait(timeout=3)
         for worker in self.workers:
             worker.requestInterruption()
             worker.wait(250)

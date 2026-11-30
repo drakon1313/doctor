@@ -1,10 +1,13 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 
 from doctor_ai.api import create_app
+from doctor_ai.database import SQLiteDatabase
 from doctor_ai.providers.ollama import OllamaProvider
 
 
@@ -33,11 +36,14 @@ class FakeOllama:
 class LocalApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.provider = FakeOllama()
-        transport = httpx.ASGITransport(app=create_app(self.provider))
+        self.temp_directory = tempfile.TemporaryDirectory()
+        database = SQLiteDatabase(Path(self.temp_directory.name) / "api.sqlite3")
+        transport = httpx.ASGITransport(app=create_app(self.provider, database=database))
         self.client = httpx.AsyncClient(transport=transport, base_url="http://testserver")
 
     async def asyncTearDown(self) -> None:
         await self.client.aclose()
+        self.temp_directory.cleanup()
 
     async def test_health_reports_local_provider(self) -> None:
         response = await self.client.get("/api/health")
@@ -58,7 +64,9 @@ class LocalApiTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["response"], "reply from qwen3:4b")
-        self.assertEqual([item["role"] for item in self.provider.received], ["user", "user"])
+        self.assertEqual(response.json()["agent_id"], "general-assistant")
+        self.assertEqual([item["role"] for item in self.provider.received], ["system", "user", "user"])
+        self.assertIn("DOCTOR AI", self.provider.received[0]["content"])
 
     async def test_stream_endpoint_sends_tokens_and_completion(self) -> None:
         response = await self.client.post("/api/chat/stream", json={
@@ -71,8 +79,10 @@ class LocalApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["content-type"], "text/event-stream; charset=utf-8")
         self.assertIn('"text": "stream "', response.text)
         self.assertIn('"text": "works"', response.text)
-        self.assertIn('"type":"done"', response.text)
-        self.assertEqual(self.provider.received[0], {"role": "system", "content": "Reply simply"})
+        self.assertIn('"type": "done"', response.text)
+        self.assertEqual(self.provider.received[0]["role"], "system")
+        self.assertIn("DOCTOR AI", self.provider.received[0]["content"])
+        self.assertTrue(self.provider.received[0]["content"].endswith("Reply simply"))
 
     async def test_invalid_model_is_rejected(self) -> None:
         response = await self.client.post("/api/chat", json={"model": "../invalid", "message": "Hi"})

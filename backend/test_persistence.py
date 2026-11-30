@@ -142,9 +142,9 @@ class PersistenceApiTests(unittest.IsolatedAsyncioTestCase):
             }
         self.assertTrue({
             "conversations", "messages", "memories", "tasks", "task_logs",
-            "providers", "managed_models", "route_profiles",
+            "providers", "managed_models", "route_profiles", "agent_profiles",
         }.issubset(tables))
-        self.assertEqual(migration_versions, {1, 2})
+        self.assertEqual(migration_versions, {1, 2, 3, 4})
         if os.name != "nt":
             self.assertEqual(self.database_path.stat().st_mode & 0o777, 0o600)
 

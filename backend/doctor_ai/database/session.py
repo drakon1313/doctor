@@ -110,6 +110,27 @@ _MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "CREATE INDEX IF NOT EXISTS idx_models_provider_available ON managed_models(provider_id, available)",
         ),
     ),
+    (
+        3,
+        (
+            "ALTER TABLE tasks ADD COLUMN task_type TEXT NOT NULL DEFAULT 'agent_execution'",
+            "ALTER TABLE tasks ADD COLUMN result TEXT",
+        ),
+    ),
+    (
+        4,
+        (
+            """CREATE TABLE IF NOT EXISTS agent_profiles (
+                agent_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                model_id TEXT,
+                provider_id TEXT,
+                automatic_routing INTEGER NOT NULL DEFAULT 1 CHECK (automatic_routing IN (0, 1)),
+                system_prompt TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )""",
+        ),
+    ),
 )
 
 

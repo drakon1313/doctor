@@ -62,9 +62,19 @@ class ManagedModelRecord:
 class TaskRecord:
     task_id: str
     title: str
+    task_type: str
     status: str
     progress: int
     created_at: str
     started_at: str | None = None
     finished_at: str | None = None
     error: str | None = None
+    result: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskLogRecord:
+    log_id: str
+    task_id: str
+    message: str
+    created_at: str

@@ -7,6 +7,7 @@ const localApiUrl = (process.env.DOCTOR_AI_LOCAL_API_URL ?? 'http://127.0.0.1:87
 const allowedEndpoints = new Set([
   'health', 'models', 'chat', 'chat/stream', 'conversations', 'memories', 'database/backup',
   'providers', 'providers/types', 'model-center', 'model-center/active', 'model-center/models/options',
+  'agents', 'tasks',
 ])
 const uuidPattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 const providerIdPattern = '[a-z0-9][a-z0-9-]{0,62}'
@@ -15,6 +16,8 @@ const resourceEndpoints = [
   new RegExp(`^conversations/${uuidPattern}/messages$`),
   new RegExp(`^memories/${uuidPattern}$`),
   new RegExp(`^providers/${providerIdPattern}(?:/test)?$`),
+  new RegExp(`^agents/${providerIdPattern}$`),
+  new RegExp(`^tasks/${uuidPattern}(?:/cancel|/events)?$`),
   /^model-center\/routes\/[a-z_]{1,40}$/,
 ]
 
