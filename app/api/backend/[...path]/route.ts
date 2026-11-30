@@ -32,19 +32,23 @@ async function forward(request: NextRequest, context: RouteContext) {
 
   try {
     const body = request.method === 'POST' || request.method === 'PUT' ? await request.text() : undefined
+    const requestHeaders = new Headers()
+    if (body !== undefined) requestHeaders.set('Content-Type', 'application/json')
+    const lastEventId = request.headers.get('last-event-id')
+    if (lastEventId) requestHeaders.set('last-event-id', lastEventId)
     const upstream = await fetch(`${localApiUrl}/api/${endpoint}`, {
       method: request.method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: requestHeaders,
       body,
       cache: 'no-store',
       signal: request.signal,
     })
-    const headers = new Headers()
+    const responseHeaders = new Headers()
     for (const name of ['content-type', 'content-disposition', 'cache-control', 'x-accel-buffering']) {
       const value = upstream.headers.get(name)
-      if (value) headers.set(name, value)
+      if (value) responseHeaders.set(name, value)
     }
-    return new Response(upstream.body, { status: upstream.status, headers })
+    return new Response(upstream.body, { status: upstream.status, headers: responseHeaders })
   } catch {
     return Response.json(
       { detail: 'The local AI backend is unavailable. Start the DOCTOR AI desktop service and retry.' },
