@@ -47,7 +47,8 @@ PROJECT_ROOT = project_root()
 BACKEND_PATH = PROJECT_ROOT / "backend"
 WEB_ROOT = PROJECT_ROOT / "web"
 WEB_URL = "http://127.0.0.1:3000"
-sys.path.insert(0, str(BACKEND_PATH))
+if BACKEND_PATH.is_dir():
+    sys.path.insert(0, str(BACKEND_PATH))
 
 
 class ApiWorker(QThread):

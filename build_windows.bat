@@ -34,7 +34,7 @@ if not exist ".venv\Scripts\python.exe" (
 .venv\Scripts\python.exe -m pip install -r requirements-windows.txt pyinstaller
 if errorlevel 1 goto setup_failed
 
-.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --windowed --onedir --paths backend --add-data "desktop\web;web" --add-binary "%NODE_EXE%;node" --name DoctorAI --distpath desktop\dist --workpath desktop\build --specpath desktop desktop\app.py
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --windowed --onedir --paths backend --collect-submodules doctor_ai --add-data "desktop\web;web" --add-binary "%NODE_EXE%;node" --name DoctorAI --distpath desktop\dist --workpath desktop\build --specpath desktop desktop\app.py
 if errorlevel 1 goto setup_failed
 
 echo.
