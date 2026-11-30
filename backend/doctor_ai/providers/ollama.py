@@ -57,6 +57,7 @@ class OllamaProvider:
                 "name": model.get("name", ""),
                 "size": model.get("size", 0),
                 "modified_at": model.get("modified_at"),
+                "capabilities": ["chat", "streaming"],
             }
             for model in raw_models
             if isinstance(model, dict) and isinstance(model.get("name"), str)

@@ -11,7 +11,7 @@ if not exist ".venv\Scripts\python.exe" (
     if errorlevel 1 goto setup_failed
 )
 
-.venv\Scripts\python.exe -c "import PySide6, fastapi, httpx, uvicorn" >nul 2>&1
+.venv\Scripts\python.exe -c "import PySide6, fastapi, httpx, uvicorn; from PySide6.QtWebEngineWidgets import QWebEngineView" >nul 2>&1
 if errorlevel 1 (
     echo Installing DOCTOR AI desktop dependencies. Internet is needed for first setup.
     .venv\Scripts\python.exe -m pip install -r requirements-windows.txt
