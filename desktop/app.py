@@ -165,13 +165,14 @@ class DoctorWindow(QMainWindow):
         controls.addWidget(self.input, 1)
         self.send_button = QPushButton("ارسال")
         self.send_button.setObjectName("sendButton")
+        self.send_button.setEnabled(False)
         self.send_button.clicked.connect(self.send_message)
         controls.addWidget(self.send_button)
         content_layout.addLayout(controls)
 
         footer = QHBoxLayout()
         self.model_picker.setObjectName("modelPicker")
-        self.model_picker.addItem("qwen3:4b")
+        self.model_picker.setEnabled(False)
         self.model_picker.setMinimumWidth(190)
         footer.addWidget(QLabel("مدل محلی"))
         footer.addWidget(self.model_picker)
@@ -245,9 +246,13 @@ class DoctorWindow(QMainWindow):
             names = [item.get("name", "") for item in payload.get("models", []) if item.get("name")]
             previous = self.model_picker.currentText()
             self.model_picker.clear()
-            self.model_picker.addItems(names or ["qwen3:4b"])
+            self.model_picker.addItems(names)
+            self.model_picker.setEnabled(bool(names))
+            self.send_button.setEnabled(bool(names) and self.api_available)
             if previous in names:
                 self.model_picker.setCurrentText(previous)
+            if not names:
+                self.status.setText("هیچ مدل نصب‌شده‌ای پیدا نشد؛ ابتدا یک مدل را در Ollama نصب کنید.")
         elif action == "chat":
             answer = str(payload.get("response", ""))
             self.history.append({"role": "assistant", "content": answer})
@@ -265,6 +270,11 @@ class DoctorWindow(QMainWindow):
                 self.connection_badge.style().unpolish(self.connection_badge)
                 self.connection_badge.style().polish(self.connection_badge)
                 self.status.setText("Ollama را اجرا کنید و دوباره بررسی کنید.")
+            elif action == "models":
+                self.model_picker.clear()
+                self.model_picker.setEnabled(False)
+                self.send_button.setEnabled(False)
+                self.status.setText(f"دریافت فهرست مدل‌ها انجام نشد: {detail}")
             return
         self._append_message("وضعیت اتصال", detail, "system")
         self.send_button.setEnabled(True)
